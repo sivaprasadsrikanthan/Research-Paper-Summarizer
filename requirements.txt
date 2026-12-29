@@ -1,0 +1,12 @@
+transformers>=4.30
+datasets
+evaluate
+torch
+sentencepiece
+PyPDF2
+streamlit
+accelerate
+rouge_score
+bert-score
+numpy
+tqdm
