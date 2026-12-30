@@ -1,3 +1,5 @@
+# Exclude credentials, local papers and generated artifacts from Git.
+# Patterns keep source and configuration files available for version control.
 # Environment variables and local credentials
 .env
 .env.*

@@ -1,12 +1,14 @@
-transformers>=4.30
-datasets
-evaluate
-torch
-sentencepiece
-PyPDF2
-streamlit
-accelerate
-rouge_score
-bert-score
-numpy
-tqdm
+# Runtime dependencies for the Python 3.11 environment.
+# Exact direct pins define a candidate baseline pending full integration validation.
+transformers==4.46.3
+torch==2.5.1
+datasets==3.1.0
+evaluate==0.4.3
+accelerate==1.1.1
+numpy==1.26.4
+PyPDF2==3.0.1
+streamlit==1.40.2
+sentencepiece==0.2.0
+rouge_score==0.1.2
+absl-py==2.1.0
+nltk==3.9.1

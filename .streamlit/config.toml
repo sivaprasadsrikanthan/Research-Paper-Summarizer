@@ -1,0 +1,4 @@
+# Bound uploads before PDF parsing.
+# Streamlit rejects files over this size in megabytes.
+[server]
+maxUploadSize = 10

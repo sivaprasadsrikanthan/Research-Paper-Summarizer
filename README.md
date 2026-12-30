@@ -1,90 +1,50 @@
+<!-- Explain setup, validation and hosting for the summarizer.
+Commands below use a Python 3.11 environment and the pinned candidate dependencies. -->
+# Research Paper Summarizer
 
-# AI Research Paper Summarizer (BART)
+The Streamlit app extracts text from PDFs in memory and recursively summarizes token-bounded chunks with facebook/bart-large-cnn. Scanned PDFs need external OCR. Encrypted, empty, oversized and malformed inputs are rejected. No temporary upload files are created.
 
-This project implements an AI-powered research paper summarizer using
-**facebook/bart-large-cnn** with a hierarchical chunking pipeline.
+## Windows setup
 
-## Features
+Install Python 3.11 first. From this project directory run:
 
-- Upload PDF research papers.
-- Extract and clean text with `PyPDF2`.
-- Chunk long documents to fit BART's input size.
-- Summarize each chunk, then summarize the concatenated chunk summaries.
-- Streamlit web app for interactive use.
-- Training script to fine-tune BART on custom scientific summarization data.
-
-## Project Structure
-
-```text
-AI_Research_Paper_Summarizer_BART/
-├── preprocess.py        # PDF extraction, cleaning, chunking
-├── train.py             # Fine-tuning script for BART
-├── inference.py         # CLI summarization for text files
-├── app.py               # Streamlit web app
-├── requirements.txt
-├── README.md
-├── samples/             # Put sample PDFs here
-└── data/                # Cleaned text / datasets / summaries
+```powershell
+py -3.11 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --upgrade pip
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m pip check
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+.\.venv\Scripts\python.exe -m streamlit run app.py
 ```
 
-## Installation
+Successful tests end with `OK`; pip check should report no broken requirements. The project-local environment passed 11 unit tests. The complete runtime dependency installation and pip check have not been verified.
 
-```bash
-pip install -r requirements.txt
+The first summary downloads the model/tokenizer from Hugging Face, requiring internet, disk space and time. Subsequent runs use the local Hugging Face cache. For command-line inference:
+
+```powershell
+.\.venv\Scripts\python.exe inference.py --input_text data/paper1.txt --output_text data/paper1_summary.txt
 ```
 
-## Preprocess a PDF
+A successful run prints `Saved summary to data/paper1_summary.txt`. Local paper data is ignored by Git; supply your own file if it is absent.
 
-```bash
-python preprocess.py --pdf samples/paper1.pdf --out data/paper1.txt
+## Training
+
+Supply JSONL training data with `text` and `summary` strings per line. Run:
+
+```powershell
+.\.venv\Scripts\python.exe train.py --train_file data/train.jsonl --validation_file data/val.jsonl --output_dir outputs_bart
 ```
 
-## Train BART (optional fine-tuning)
+These datasets are user supplied, not included. Training saves model files under outputs_bart. Training and model inference have not been executed here. Dependencies are exact direct pins, not a fully locked or tested dependency graph.
 
-Prepare a JSONL file `data/train.jsonl` where each line is:
+## Manual end-to-end acceptance
 
-```json
-{"text": "full paper text ...", "summary": "gold summary ..."}
-```
+Open the local URL printed by Streamlit. Upload a small text-based PDF and generate a summary; verify displayed text and the downloaded summary. Repeat with an empty file, a renamed non-PDF, an encrypted PDF and a scanned PDF; expect useful rejection messages. Test long multi-page papers for completion and summary quality. Verify the 10 MB and 100-page limits. No real-model end-to-end run has been completed here.
 
-Then run:
+## Deployment plan and privacy
 
-```bash
-python train.py \
-    --train_file data/train.jsonl \
-    --validation_file data/val.jsonl \
-    --model_name facebook/bart-large-cnn \
-    --output_dir outputs_bart \
-    --max_input_length 1024 \
-    --max_target_length 256 \
-    --per_device_train_batch_size 2 \
-    --num_train_epochs 3
-```
+Use a dedicated Linux VM/container host with a starting allocation of 16 GB RAM, 4 CPU cores and 10 GB free disk. This is a capacity estimate, not a measured requirement; benchmark representative papers and concurrent sessions before selecting a final size. CPU inference can be slow. Fine-tuning needs substantially more resources and should run separately on a suitably sized GPU host.
 
-This will save the fine-tuned model into `outputs_bart/`.
+Launch with `python -m streamlit run app.py --server.address=0.0.0.0` behind an authenticated HTTPS reverse proxy. Keep one worker/concurrent inference request initially; concurrency control and the reverse proxy are operational setup still to implement before public deployment. Configuration caps uploads at 10 MB and extraction caps pages at 100. PDF parsing is not sandboxed; use trusted users or process isolation for hostile uploads.
 
-## CLI Summarization from Text
-
-```bash
-python inference.py \
-    --input_text data/paper1.txt \
-    --output_text data/paper1_summary.txt \
-    --model_path facebook/bart-large-cnn
-```
-
-or point `--model_path` to your fine-tuned directory, e.g. `outputs_bart/`.
-
-## Run the Streamlit App
-
-```bash
-streamlit run app.py
-```
-
-Then open the URL shown in the terminal (usually http://localhost:8501).
-
-## Notes for the Report
-
-- Explain hierarchical summarization (chunk → chunk summaries → final summary).
-- Report ROUGE metrics using `train.py`'s validation and an additional evaluation script.
-- Perform a small human evaluation on a held-out set and discuss faithfulness and coverage.
-- Mention limitations: hallucinations, truncation, PDF parsing noise, etc.
+The app does not persist uploaded papers or send their text to a remote inference API. Processing occurs in server memory; uploads remain subject to Streamlit session lifetime and infrastructure logging. Model downloads contact Hugging Face. Do not upload confidential documents without reviewing the host's privacy and retention policies. No hosting account has been provisioned or deployment performed.

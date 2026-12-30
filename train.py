@@ -1,3 +1,6 @@
+"""Fine-tune BART on paired paper text and summaries.
+Tokenize examples, train, and evaluate scalar ROUGE scores.
+"""
 
 import argparse
 import numpy as np
@@ -11,6 +14,7 @@ from transformers import (
 )
 import evaluate
 
+# Tokenize source and target text and mask target padding.
 def preprocess_function(examples, tokenizer, max_input_length, max_target_length):
     inputs = examples["text"]
     model_inputs = tokenizer(
@@ -20,13 +24,7 @@ def preprocess_function(examples, tokenizer, max_input_length, max_target_length
         padding="max_length",
     )
 
-    with tokenizer.as_target_tokenizer():
-        labels = tokenizer(
-            examples["summary"],
-            max_length=max_target_length,
-            truncation=True,
-            padding="max_length",
-        )
+    labels = tokenizer(text_target=examples['summary'], max_length=max_target_length, truncation=True, padding='max_length')
 
     labels_ids = labels["input_ids"]
     labels_ids = [
@@ -36,6 +34,7 @@ def preprocess_function(examples, tokenizer, max_input_length, max_target_length
     model_inputs["labels"] = labels_ids
     return model_inputs
 
+# Parse training options and save the fine-tuned model.
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--train_file", required=True, help="Path to train jsonl")
@@ -75,6 +74,7 @@ def main():
     data_collator = DataCollatorForSeq2Seq(tokenizer=tokenizer, model=model)
     rouge = evaluate.load("rouge")
 
+    # Decode generated tokens and calculate scalar ROUGE scores.
     def compute_metrics(eval_pred):
         predictions, labels = eval_pred
         if isinstance(predictions, tuple):
@@ -89,14 +89,14 @@ def main():
             references=decoded_labels,
             use_stemmer=True,
         )
-        result = {k: v.mid.fmeasure * 100 for k, v in result.items()}
+        result = {k: float(v) * 100 for k, v in result.items()}
         prediction_lens = [np.count_nonzero(pred != tokenizer.pad_token_id) for pred in predictions]
         result["gen_len"] = np.mean(prediction_lens)
         return {k: round(v, 4) for k, v in result.items()}
 
     training_args = Seq2SeqTrainingArguments(
         output_dir=args.output_dir,
-        evaluation_strategy="steps" if "validation" in tokenized_datasets else "no",
+        eval_strategy="steps" if "validation" in tokenized_datasets else "no",
         per_device_train_batch_size=args.per_device_train_batch_size,
         per_device_eval_batch_size=args.per_device_eval_batch_size,
         gradient_accumulation_steps=args.gradient_accumulation_steps,
@@ -108,6 +108,7 @@ def main():
         save_steps=1000,
         save_total_limit=2,
         fp16=args.fp16,
+        report_to="none",
     )
 
     trainer = Seq2SeqTrainer(
@@ -115,7 +116,7 @@ def main():
         args=training_args,
         train_dataset=tokenized_datasets["train"],
         eval_dataset=tokenized_datasets["validation"] if "validation" in tokenized_datasets else None,
-        tokenizer=tokenizer,
+        processing_class=tokenizer,
         data_collator=data_collator,
         compute_metrics=compute_metrics if "validation" in tokenized_datasets else None,
     )

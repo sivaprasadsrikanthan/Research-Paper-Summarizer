@@ -1,82 +1,66 @@
-"""preprocess.py handles all the steps needed to turn a messy PDF into clean, model-ready text.
-It extracts raw text from the PDF, removes noise like headers, footers, line breaks, and formatting issues, and then breaks the cleaned text into smaller token-based chunks that BART can actually process.
-Without preprocessing, the model would exceed its token limits and produce low-quality summaries or crash."""
-
+"""Prepare PDF text and tokenizer-safe chunks.
+Reject unreadable inputs before model inference.
+"""
 import re
-from typing import List
-import PyPDF2
-from transformers import AutoTokenizer
+from io import BytesIO
+from pathlib import Path
 
-def extract_text_from_pdf(path: str) -> str:
-    """Extract raw text from a PDF file using PyPDF2."""
-    text_pages = []
-    with open(path, "rb") as f:
-        reader = PyPDF2.PdfReader(f)
-        for page in reader.pages:
-            page_text = page.extract_text() or ""
-            text_pages.append(page_text)
-    return "\n".join(text_pages)
+class PDFError(ValueError):
+    """A PDF cannot safely supply text for summarization."""
 
-def clean_text(text: str) -> str:
-    """Basic cleanup for scientific papers."""
-    text = re.sub(r"\r\n", "\n", text)
-    text = re.sub(r"\n{2,}", "\n", text)
-    text = re.sub(r"[ \t]+", " ", text)
-    text = re.sub(r"\[[0-9]+\]", "", text)
-    return text.strip()
+# Read bounded PDF bytes without creating a temporary upload file.
+def extract_text_from_pdf(source, max_bytes=10 * 1024 * 1024, max_pages=100):
+    from PyPDF2 import PdfReader
+    try:
+        data = Path(source).read_bytes() if isinstance(source, (str, Path)) else source.read(max_bytes + 1)
+        if len(data) > max_bytes:
+            raise PDFError('PDF exceeds the 10 MB upload limit.')
+        if not data:
+            raise PDFError('The uploaded file is empty.')
+        reader = PdfReader(BytesIO(data))
+        if reader.is_encrypted:
+            raise PDFError('Encrypted PDFs are unsupported. Upload an unencrypted copy.')
+        if len(reader.pages) > max_pages:
+            raise PDFError('PDF exceeds the 100-page limit.')
+        text = '\n'.join(page.extract_text() or '' for page in reader.pages)
+        if not text.strip():
+            raise PDFError('No readable text found. Scanned PDFs require OCR before upload.')
+        return text
+    except PDFError:
+        raise
+    except Exception as exc:
+        raise PDFError('Cannot read this PDF. It may be invalid or damaged.') from exc
 
-def chunk_text(
-    text: str,
-    tokenizer_name: str = "facebook/bart-large-cnn",
-    max_tokens: int = 1024,
-    overlap: int = 128
-) -> List[str]:
-    """Chunk long text into overlapping segments based on tokenizer tokens."""
-    tokenizer = AutoTokenizer.from_pretrained(tokenizer_name)
-    encoding = tokenizer(
-        text,
-        return_tensors="pt",
-        truncation=False,
-        padding=False
-    )
-    input_ids = encoding["input_ids"][0].tolist()
+# Normalize whitespace while preserving paragraph text.
+def clean_text(text):
+    return re.sub(r'[ \t]+', ' ', re.sub(r'\n{2,}', '\n', text.replace('\r\n', '\n'))).strip()
 
-    if len(input_ids) <= max_tokens:
-        return [text]
-
+# Reserve special-token space and reject overlap that prevents progress.
+def chunk_text(text, tokenizer_name='facebook/bart-large-cnn', max_tokens=1024, overlap=128, tokenizer=None, prefix=""):
+    if tokenizer is None:
+        from transformers import AutoTokenizer
+        tokenizer = AutoTokenizer.from_pretrained(tokenizer_name)
+    limit = min(max_tokens, tokenizer.model_max_length, 1024)
+    budget = limit - tokenizer.num_special_tokens_to_add(pair=False)
+    if budget < 1 or not 0 <= overlap < budget:
+        raise ValueError('Overlap must be nonnegative and smaller than the content token budget.')
+    ids = tokenizer.encode(text, add_special_tokens=False)
+    if not ids:
+        raise ValueError('Text is empty.')
     chunks = []
     start = 0
-    total = len(input_ids)
-
-    while start < total:
-        end = min(start + max_tokens, total)
-        chunk_ids = input_ids[start:end]
-        chunk_txt = tokenizer.decode(
-            chunk_ids,
-            skip_special_tokens=True,
-            clean_up_tokenization_spaces=True,
-        )
-        chunks.append(chunk_txt)
-        if end == total:
+    while start < len(ids):
+        end = min(start + budget, len(ids))
+        # Check the exact prefixed text that the pipeline will tokenize.
+        while end > start:
+            chunk = tokenizer.decode(ids[start:end], skip_special_tokens=True)
+            if len(tokenizer.encode(prefix + chunk)) <= limit:
+                break
+            end -= 1
+        if end <= start or (end < len(ids) and end - start <= overlap):
+            raise ValueError('Prefix and overlap leave no room for chunk progress.')
+        chunks.append(chunk)
+        if end == len(ids):
             break
-        start = max(end - overlap, 0)
-
+        start = end - overlap
     return chunks
-
-if __name__ == "__main__":
-    import argparse
-    from pathlib import Path
-
-    parser = argparse.ArgumentParser(description="Preprocess a PDF into cleaned text.")
-    parser.add_argument("--pdf", required=True, help="Path to input PDF file.")
-    parser.add_argument("--out", required=True, help="Path to output cleaned text file.")
-
-    args = parser.parse_args()
-    raw = extract_text_from_pdf(args.pdf)
-    cleaned = clean_text(raw)
-
-    out_path = Path(args.out)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(cleaned, encoding="utf-8")
-
-    print(f"Saved cleaned text to {out_path}")
